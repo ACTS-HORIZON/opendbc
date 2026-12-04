@@ -3,6 +3,7 @@ from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, HyundaiSafetyFlags
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR
 from opendbc.car.interfaces import CarInterfaceBase
+from opendbc.car.lateral import FRICTION_THRESHOLD, apply_center_deadzone
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.hyundai.carcontroller import CarController
 from opendbc.car.hyundai.carstate import CarState
@@ -45,6 +46,51 @@ class CarInterface(CarInterfaceBase):
     if self.CP.carFingerprint == CAR.GENESIS_GV60_EV_1ST_GEN:
       return self.torque_from_lateral_accel_gv60
     return self.torque_from_lateral_accel_linear_in_torque_space
+
+  # GV60: speed-aware steering friction compensation.
+  # Measured from 10 h of engaged rlogs (2026-11-07..12-02): the torque band the wheel sits in without moving
+  # (Coulomb half-width, in steer-torque units) is ~0.10 below 25 mph, ~0.045 at 25-60 mph and ~0.035 on the
+  # highway, and pulling away from a stop it takes 0.2-0.3. The stock scheme uses one friction number and only
+  # applies all of it once the lateral accel error reaches FRICTION_THRESHOLD (0.2 m/s^2). In steering wheel
+  # degrees that is 1 deg at 70 mph, 3.3 deg at 33 mph and over 100 deg at walking pace, so the compensation
+  # that makes highway tracking tight is absent at low speed: the wheel sticks, the error builds, then it
+  # breaks free and jumps (the drift toward the left line on launches, the 25-45 mph wobble).
+  # Here the friction level follows the measurement (kept under it, since over-compensating is what causes
+  # oscillation) and the error needed for full compensation is defined in steering wheel degrees.
+  # Above ~51 mph both tables resolve to exactly the stock behaviour.
+  GV60_FRICTION_BP = [0.0, 2.0, 4.0, 6.0, 11.0, 14.0]          # m/s
+  GV60_FRICTION_SCALE_V = [2.3, 1.8, 1.4, 1.15, 1.15, 1.0]      # x torque_params.friction (0.06 tuned => 0.14 .. 0.06)
+  GV60_FRICTION_ANGLE_BP = [0.0, 1.5, 3.0, 6.0, 10.0, 13.0]     # m/s
+  GV60_FRICTION_ANGLE_V = [8.0, 5.0, 3.0, 2.5, 2.0, 1.5]        # steering wheel deg of error for full compensation
+  # Below walking-to-jogging pace the scheme is only used while pulling away. Holding a steady crawl the
+  # steering has very little damping and the closed-loop simulation loses margin there, so that case keeps
+  # the stock behaviour.
+  GV60_FRICTION_FULL_SPEED_BP = [2.0, 3.0]                      # m/s, blend in regardless of acceleration
+  GV60_FRICTION_LAUNCH_ACCEL_BP = [0.2, 0.6]                    # m/s^2, blend in when accelerating from low speed
+
+  @staticmethod
+  def friction_gv60(friction_input: float, lateral_accel_deadzone: float, v_ego: float, a_ego: float,
+                    lat_accel_per_steer_deg: float, torque_params: structs.CarParams.LateralTorqueTuning) -> float:
+    CI = CarInterface
+    friction_input = apply_center_deadzone(friction_input, lateral_accel_deadzone)
+    stock = float(np.interp(friction_input, [-FRICTION_THRESHOLD, FRICTION_THRESHOLD],
+                            [-torque_params.friction, torque_params.friction]))
+
+    weight = max(float(np.interp(v_ego, CI.GV60_FRICTION_FULL_SPEED_BP, [0.0, 1.0])),
+                 float(np.interp(a_ego, CI.GV60_FRICTION_LAUNCH_ACCEL_BP, [0.0, 1.0])))
+    if weight <= 0.0:
+      return stock
+
+    friction = torque_params.friction * float(np.interp(v_ego, CI.GV60_FRICTION_BP, CI.GV60_FRICTION_SCALE_V))
+    angle_threshold = float(np.interp(v_ego, CI.GV60_FRICTION_ANGLE_BP, CI.GV60_FRICTION_ANGLE_V))
+    threshold = float(np.clip(angle_threshold * lat_accel_per_steer_deg, 1e-4, FRICTION_THRESHOLD))
+    speed_aware = float(np.interp(friction_input, [-threshold, threshold], [-friction, friction]))
+    return (1.0 - weight) * stock + weight * speed_aware
+
+  def friction_in_torque_space(self):
+    if self.CP.carFingerprint == CAR.GENESIS_GV60_EV_1ST_GEN:
+      return self.friction_gv60
+    return None
 
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
