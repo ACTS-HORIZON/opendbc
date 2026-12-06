@@ -40,8 +40,9 @@ class LatControlInputs(NamedTuple):
 TorqueFromLateralAccelCallbackTypeTorqueSpace = Callable[[LatControlInputs, structs.CarParams.LateralTorqueTuning, bool], float]
 
 # (friction_input [m/s^2], lateral_accel_deadzone [m/s^2], v_ego [m/s], a_ego [m/s^2],
-#  lat_accel_per_steer_deg [m/s^2 per degree of steering wheel], torque_params) -> friction feedforward in torque space
-FrictionCallbackTypeTorqueSpace = Callable[[float, float, float, float, float, structs.CarParams.LateralTorqueTuning], float]
+#  lat_accel_per_steer_deg [m/s^2 per degree of steering wheel], torque_params,
+#  load_torque [feedforward steering torque for the current lateral accel, 0 = ignore]) -> friction feedforward in torque space
+FrictionCallbackTypeTorqueSpace = Callable[[float, float, float, float, float, structs.CarParams.LateralTorqueTuning, float], float]
 
 
 class CarInterfaceBaseSP:

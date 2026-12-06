@@ -67,12 +67,35 @@ class CarInterface(CarInterfaceBase):
   # the stock behaviour.
   GV60_FRICTION_FULL_SPEED_BP = [2.0, 3.0]                      # m/s, blend in regardless of acceleration
   GV60_FRICTION_LAUNCH_ACCEL_BP = [0.2, 0.6]                    # m/s^2, blend in when accelerating from low speed
+  # Steering friction also grows with how hard the steering is loaded: route logs show the torque needed to move the
+  # wheel rising from ~0.045 near zero steering torque to ~0.09 at 0.2 and ~0.12-0.15 at 0.3-0.45 of torque, at every
+  # speed from 15 to 80 mph. With flat compensation the wheel sticks for ~0.7 s when a corner starts to unwind and then
+  # lets go in a burst. The extra below is about 60% of the measured rise. The error needed for full compensation grows
+  # by the same factor, so the gain around zero error (and with it straight-line behaviour) is unchanged.
+  GV60_FRICTION_LOAD_GAIN = 0.2                                 # extra friction per unit of steering load torque
+  GV60_FRICTION_LOAD_DEADZONE = 0.10                            # load torque below which friction is flat (straight-line torque stays under it)
+  GV60_FRICTION_LOAD_MAX = 0.08                                 # most extra friction, torque units
+  GV60_FRICTION_LOAD_SPEED_BP = [4.0, 7.0]                      # m/s, fade in (no cornering-load data below ~10 mph)
 
   @staticmethod
   def friction_gv60(friction_input: float, lateral_accel_deadzone: float, v_ego: float, a_ego: float,
-                    lat_accel_per_steer_deg: float, torque_params: structs.CarParams.LateralTorqueTuning) -> float:
+                    lat_accel_per_steer_deg: float, torque_params: structs.CarParams.LateralTorqueTuning,
+                    load_torque: float = 0.0) -> float:
     CI = CarInterface
     friction_input = apply_center_deadzone(friction_input, lateral_accel_deadzone)
+
+    # load_torque: feedforward steering torque holding the current lateral accel (0 = load compensation off)
+    load_scale = 1.0
+    if torque_params.friction > 1e-3:
+      extra = float(np.clip(CI.GV60_FRICTION_LOAD_GAIN * (abs(load_torque) - CI.GV60_FRICTION_LOAD_DEADZONE), 0.0, CI.GV60_FRICTION_LOAD_MAX))
+      extra *= float(np.interp(v_ego, CI.GV60_FRICTION_LOAD_SPEED_BP, [0.0, 1.0]))
+      load_scale = 1.0 + extra / torque_params.friction
+    return load_scale * CI._friction_gv60_unloaded(friction_input / load_scale, v_ego, a_ego, lat_accel_per_steer_deg, torque_params)
+
+  @staticmethod
+  def _friction_gv60_unloaded(friction_input: float, v_ego: float, a_ego: float, lat_accel_per_steer_deg: float,
+                              torque_params: structs.CarParams.LateralTorqueTuning) -> float:
+    CI = CarInterface
     stock = float(np.interp(friction_input, [-FRICTION_THRESHOLD, FRICTION_THRESHOLD],
                             [-torque_params.friction, torque_params.friction]))
 
