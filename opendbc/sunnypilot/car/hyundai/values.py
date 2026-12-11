@@ -15,6 +15,7 @@ class HyundaiSafetyFlagsSP:
   HAS_LDA_BUTTON = 4
   NON_SCC = 8
   PRECOND = 16  # horizonpilot: allow battery preconditioning request (0xC7)
+  ANGLE_PROBE = 32  # horizonpilot: allow the parked-only EPS angle interface probe (0xCB)
 
 
 class HyundaiFlagsSP(IntFlag):

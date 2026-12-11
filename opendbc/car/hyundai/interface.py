@@ -310,6 +310,9 @@ class CarInterface(CarInterfaceBase):
     if stock_cp.carFingerprint == CAR.GENESIS_GV60_EV_1ST_GEN and stock_cp.flags & HyundaiFlags.CANFD and \
        not lka_steering and CAN.ECAN == 0:
       ret.safetyParam |= HyundaiSafetyFlagsSP.PRECOND
+      # horizonpilot test branch: parked-only angle interface probe (0xCB). Sent only on explicit command;
+      # panda allows an active request only at standstill, hands off, |angle| <= 15 deg.
+      ret.safetyParam |= HyundaiSafetyFlagsSP.ANGLE_PROBE
 
     return ret
 

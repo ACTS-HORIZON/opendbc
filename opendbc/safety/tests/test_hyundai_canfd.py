@@ -321,5 +321,57 @@ class TestHyundaiCanfdLFASteeringPrecond(TestHyundaiCanfdLFASteeringBase):
       self.assertFalse(self._tx(self._precond_msg(dat)))
 
 
+class TestHyundaiCanfdLFASteeringAngleProbe(TestHyundaiCanfdLFASteeringPrecond):
+  """GV60 test branch: parked-only EPS angle interface probe (0xCB, LFA_ALT)."""
+
+  TX_MSGS = TestHyundaiCanfdLFASteeringPrecond.TX_MSGS + [[0xCB, 0]]
+  SAFETY_PARAM_SP = HyundaiSafetyFlagsSP.PRECOND | HyundaiSafetyFlagsSP.ANGLE_PROBE
+
+  def _probe_msg(self, angle, sta=2, lvl2=1, bus=0):
+    values = {"ADAS_ActvACISta": sta, "ADAS_ActvACILvl2Sta": lvl2, "ADAS_StrAnglReqVal": angle,
+              "ADAS_ACIAnglTqRedcGainVal": 1.0}
+    return self.packer.make_can_msg_safety("LFA_ALT", bus, values)
+
+  def _set_driver_torque(self, torque):
+    for _ in range(6):
+      self._rx(self._torque_driver_msg(torque))
+
+  def test_probe_parked(self):
+    self._rx(self._speed_msg(0))
+    self._set_driver_torque(0)
+    for controls_allowed in (True, False):
+      self.safety.set_controls_allowed(controls_allowed)
+      for angle in (-15.0, -5.0, 0.0, 5.0, 15.0):
+        for sta, lvl2 in ((2, 1), (1, 2), (2, 2), (1, 1)):
+          self.assertTrue(self._tx(self._probe_msg(angle, sta, lvl2)), (angle, sta, lvl2))
+      for angle in (-15.2, 15.2, 30.0, -100.0):
+        self.assertFalse(self._tx(self._probe_msg(angle)))
+        self.assertTrue(self._tx(self._probe_msg(angle, sta=1, lvl2=1)))  # inactive frames carry no request
+      for bus in (1, 2):
+        self.assertFalse(self._tx(self._probe_msg(0.0, bus=bus)))
+
+  def test_probe_blocked_when_moving(self):
+    self._set_driver_torque(0)
+    self._rx(self._speed_msg(100))
+    self.assertFalse(self._tx(self._probe_msg(5.0)))
+    self.assertFalse(self._tx(self._probe_msg(0.0, sta=1, lvl2=2)))
+    self.assertTrue(self._tx(self._probe_msg(5.0, sta=1, lvl2=1)))
+
+  def test_probe_blocked_hands_on(self):
+    self._rx(self._speed_msg(0))
+    for torque in (151, -151, 500):
+      self._set_driver_torque(torque)
+      self.assertFalse(self._tx(self._probe_msg(5.0)))
+    self._set_driver_torque(100)
+    self.assertTrue(self._tx(self._probe_msg(5.0)))
+
+  def test_probe_blocked_without_flag(self):
+    self.safety.set_current_safety_param_sp(HyundaiSafetyFlagsSP.PRECOND)
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
+    self._rx(self._speed_msg(0))
+    for sta in (1, 2):
+      self.assertFalse(self._tx(self._probe_msg(0.0, sta=sta)))
+
+
 if __name__ == "__main__":
   unittest.main()

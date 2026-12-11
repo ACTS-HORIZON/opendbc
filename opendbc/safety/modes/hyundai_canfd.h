@@ -18,6 +18,7 @@
 
 #define HYUNDAI_CANFD_LFA_STEERING_COMMON_TX_MSGS(e_can)  \
   HYUNDAI_CANFD_PRECOND_TX_MSGS(e_can)                                  \
+  HYUNDAI_CANFD_ANGLE_PROBE_TX_MSGS(e_can)                              \
   {0x12A, e_can, 16, .check_relay = (e_can) == 0},  /* LFA */            \
   {0x1E0, e_can, 16, .check_relay = (e_can) == 0},  /* LFAHDA_CLUSTER */ \
   {0x1FA, e_can, 32, .check_relay = (e_can) == 0},  /* FR_CMR_02_100ms (ISLW/ISLA speed limit sign) */ \
@@ -26,6 +27,11 @@
 // Not relayed by the car-side ECU we replace, so never relay-checked. Payload is checked in the tx hook.
 #define HYUNDAI_CANFD_PRECOND_TX_MSGS(e_can) \
   {0xC7, e_can, 8, .check_relay = false},  /* BATTERY_PRECONDITIONING */ \
+
+// horizonpilot: parked-only probe of the EPS angle interface (LFA_ALT / ADAS_CMD_35_10ms, 0xCB).
+// The GV60 camera never sends 0xCB, so it is never relay-checked. Content is checked in the tx hook.
+#define HYUNDAI_CANFD_ANGLE_PROBE_TX_MSGS(e_can) \
+  {0xCB, e_can, 24, .check_relay = false},  /* LFA_ALT (ADAS_CMD_35_10ms) */ \
 
 #define HYUNDAI_CANFD_SCC_CONTROL_COMMON_TX_MSGS(e_can, longitudinal) \
   {0x1A0, e_can, 32, .check_relay = (longitudinal)},  /* SCC_CONTROL */ \
@@ -196,6 +202,24 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     bool is_cancel = (msg->data[3] == 0x00U) && (msg->data[4] == 0x00U);
     bool is_idle = (msg->data[3] == 0xE0U) && (msg->data[4] == 0x07U);
     if (!hyundai_precond || !zero_pad || !(is_request || is_cancel || is_idle)) {
+      tx = false;
+    }
+  }
+
+  // horizonpilot: EPS angle interface probe (0xCB). Only when enabled for this car. A frame that asks for
+  // angle control (ADAS_ActvACISta or ADAS_ActvACILvl2Sta = 2/3) is only allowed at a standstill, with the
+  // driver's hands off the wheel, and for a small absolute angle. Inactive frames carry no request.
+  if (msg->addr == 0xCBU) {
+    const int ANGLE_PROBE_MAX_ANGLE = 150;          // 15.0 deg, 0.1 deg/bit
+    const int ANGLE_PROBE_MAX_DRIVER_TORQUE = 150;  // same scale as torque_driver
+    int aci_sta = msg->data[3] & 0xFU;
+    int aci_lvl2_sta = (msg->data[3] >> 4) & 0xFU;
+    bool active = (aci_sta >= 2) || (aci_lvl2_sta >= 2);
+    int angle = msg->data[4] | ((msg->data[5] & 0x3FU) << 8);
+    angle = to_signed(angle, 14);
+    bool hands_off = (torque_driver.max <= ANGLE_PROBE_MAX_DRIVER_TORQUE) && (torque_driver.min >= -ANGLE_PROBE_MAX_DRIVER_TORQUE);
+    bool small_angle = (angle <= ANGLE_PROBE_MAX_ANGLE) && (angle >= -ANGLE_PROBE_MAX_ANGLE);
+    if (!hyundai_angle_probe || (active && (vehicle_moving || !hands_off || !small_angle))) {
       tx = false;
     }
   }

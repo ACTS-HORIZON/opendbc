@@ -23,6 +23,7 @@ enum {
   HYUNDAI_PARAM_SP_HAS_LDA_BUTTON = 4,
   HYUNDAI_PARAM_SP_NON_SCC = 8,
   HYUNDAI_PARAM_SP_PRECOND = 16,
+  HYUNDAI_PARAM_SP_ANGLE_PROBE = 32,
 };
 
 // common state
@@ -67,6 +68,9 @@ bool hyundai_non_scc = false;
 extern bool hyundai_precond;
 bool hyundai_precond = false;
 
+extern bool hyundai_angle_probe;
+bool hyundai_angle_probe = false;
+
 static uint8_t hyundai_last_button_interaction;  // button messages since the user pressed an enable button
 
 static bool main_button_prev;
@@ -96,6 +100,7 @@ void hyundai_common_init(uint16_t param) {
   hyundai_has_lda_button = GET_FLAG(current_safety_param_sp, HYUNDAI_PARAM_SP_HAS_LDA_BUTTON);
   hyundai_non_scc = GET_FLAG(current_safety_param_sp, HYUNDAI_PARAM_SP_NON_SCC);
   hyundai_precond = GET_FLAG(current_safety_param_sp, HYUNDAI_PARAM_SP_PRECOND);
+  hyundai_angle_probe = GET_FLAG(current_safety_param_sp, HYUNDAI_PARAM_SP_ANGLE_PROBE);
 
   hyundai_last_button_interaction = HYUNDAI_PREV_BUTTON_SAMPLES;
 
