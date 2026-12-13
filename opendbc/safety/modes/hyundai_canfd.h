@@ -18,7 +18,7 @@
 
 #define HYUNDAI_CANFD_LFA_STEERING_COMMON_TX_MSGS(e_can)  \
   HYUNDAI_CANFD_PRECOND_TX_MSGS(e_can)                                  \
-  HYUNDAI_CANFD_ANGLE_PROBE_TX_MSGS(e_can)                              \
+  HYUNDAI_CANFD_PARK_PROBE_TX_MSGS(e_can)                               \
   {0x12A, e_can, 16, .check_relay = (e_can) == 0},  /* LFA */            \
   {0x1E0, e_can, 16, .check_relay = (e_can) == 0},  /* LFAHDA_CLUSTER */ \
   {0x1FA, e_can, 32, .check_relay = (e_can) == 0},  /* FR_CMR_02_100ms (ISLW/ISLA speed limit sign) */ \
@@ -28,10 +28,30 @@
 #define HYUNDAI_CANFD_PRECOND_TX_MSGS(e_can) \
   {0xC7, e_can, 8, .check_relay = false},  /* BATTERY_PRECONDITIONING */ \
 
-// horizonpilot: parked-only probe of the EPS angle interface (LFA_ALT / ADAS_CMD_35_10ms, 0xCB).
-// The GV60 camera never sends 0xCB, so it is never relay-checked. Content is checked in the tx hook.
-#define HYUNDAI_CANFD_ANGLE_PROBE_TX_MSGS(e_can) \
-  {0xCB, e_can, 24, .check_relay = false},  /* LFA_ALT (ADAS_CMD_35_10ms) */ \
+// horizonpilot TEST: parked-only probe of the EPS parking-assist steering path (SPAS1 0x165 / SPAS2 0x16A).
+// The comma first silences the parking ECU over UDS, then sends these two frames itself. They are sent by the
+// parking ECU on E-CAN, never by the camera, so they are never relay-checked. Content is checked in the tx hook.
+// The UDS frames go to one diagnostics address in 0x780-0x7BF (default 0x7B1, the parking ECU) on bus 0 or 1.
+#define HYUNDAI_CANFD_PARK_PROBE_DIAG(addr) \
+  {(addr), 0, 8, .check_relay = false}, {(addr), 1, 8, .check_relay = false}, \
+
+#define HYUNDAI_CANFD_PARK_PROBE_DIAG_16(base) \
+  HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0x0U) HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0x1U) \
+  HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0x2U) HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0x3U) \
+  HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0x4U) HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0x5U) \
+  HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0x6U) HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0x7U) \
+  HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0x8U) HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0x9U) \
+  HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0xAU) HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0xBU) \
+  HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0xCU) HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0xDU) \
+  HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0xEU) HYUNDAI_CANFD_PARK_PROBE_DIAG((base) + 0xFU) \
+
+#define HYUNDAI_CANFD_PARK_PROBE_TX_MSGS(e_can) \
+  {0x165, e_can, 24, .check_relay = false},  /* SPAS1: parking steering request */ \
+  {0x16A, e_can, 32, .check_relay = false},  /* SPAS2: parking gear / blinker request */ \
+  HYUNDAI_CANFD_PARK_PROBE_DIAG_16(0x780U) \
+  HYUNDAI_CANFD_PARK_PROBE_DIAG_16(0x790U) \
+  HYUNDAI_CANFD_PARK_PROBE_DIAG_16(0x7A0U) \
+  HYUNDAI_CANFD_PARK_PROBE_DIAG_16(0x7B0U) \
 
 #define HYUNDAI_CANFD_SCC_CONTROL_COMMON_TX_MSGS(e_can, longitudinal) \
   {0x1A0, e_can, 32, .check_relay = (longitudinal)},  /* SCC_CONTROL */ \
@@ -206,20 +226,39 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     }
   }
 
-  // horizonpilot: EPS angle interface probe (0xCB). Only when enabled for this car. A frame that asks for
-  // angle control (ADAS_ActvACISta or ADAS_ActvACILvl2Sta = 2/3) is only allowed at a standstill, with the
-  // driver's hands off the wheel, and for a small absolute angle. Inactive frames carry no request.
-  if (msg->addr == 0xCBU) {
-    const int ANGLE_PROBE_MAX_ANGLE = 150;          // 15.0 deg, 0.1 deg/bit
-    const int ANGLE_PROBE_MAX_DRIVER_TORQUE = 150;  // same scale as torque_driver
-    int aci_sta = msg->data[3] & 0xFU;
-    int aci_lvl2_sta = (msg->data[3] >> 4) & 0xFU;
-    bool active = (aci_sta >= 2) || (aci_lvl2_sta >= 2);
-    int angle = msg->data[4] | ((msg->data[5] & 0x3FU) << 8);
-    angle = to_signed(angle, 14);
-    bool hands_off = (torque_driver.max <= ANGLE_PROBE_MAX_DRIVER_TORQUE) && (torque_driver.min >= -ANGLE_PROBE_MAX_DRIVER_TORQUE);
-    bool small_angle = (angle <= ANGLE_PROBE_MAX_ANGLE) && (angle >= -ANGLE_PROBE_MAX_ANGLE);
-    if (!hyundai_angle_probe || (active && (vehicle_moving || !hands_off || !small_angle))) {
+  // horizonpilot TEST: parking-assist path probe. Only when enabled for this car, and only parked.
+  // SPAS1 (0x165): b11 bits 2-4 = parking steering state (3 ready, 4 handshake, 5 active), b12-13 = angle, 0.1 deg,
+  // signed. A frame in state 4 or above (a steering request) is only allowed at a standstill, with the driver's
+  // hands off the wheel and for a small absolute angle.
+  // SPAS2 (0x16A): b16 bits 0-3 = gear request, bits 5-7 = turn signal request. Always "no request" (b16 = 0).
+  // UDS (0x780-0x7BF): only extended session, default session, "disable rx/tx, no reply" and tester present,
+  // and only at a standstill. Driving away stops tester present, so the parking ECU comes back by itself.
+  if (msg->addr == 0x165U) {
+    const int PARK_PROBE_MAX_ANGLE = 150;          // 15.0 deg
+    const int PARK_PROBE_MAX_DRIVER_TORQUE = 150;  // same scale as torque_driver
+    int park_state = (msg->data[11] >> 2) & 0x7U;
+    bool active = park_state >= 4;
+    int angle = to_signed(msg->data[12] | (msg->data[13] << 8), 16);
+    bool hands_off = (torque_driver.max <= PARK_PROBE_MAX_DRIVER_TORQUE) && (torque_driver.min >= -PARK_PROBE_MAX_DRIVER_TORQUE);
+    bool small_angle = (angle <= PARK_PROBE_MAX_ANGLE) && (angle >= -PARK_PROBE_MAX_ANGLE);
+    if (!hyundai_park_probe || vehicle_moving || (active && (!hands_off || !small_angle))) {
+      tx = false;
+    }
+  }
+
+  if (msg->addr == 0x16AU) {
+    if (!hyundai_park_probe || vehicle_moving || (msg->data[16] != 0U)) {
+      tx = false;
+    }
+  }
+
+  if ((msg->addr >= 0x780U) && (msg->addr <= 0x7BFU)) {
+    uint64_t uds = GET_BYTES_64_LE(msg, 0, 8);
+    bool ext_session = uds == 0x0000000000031002ULL;      // 02 10 03
+    bool default_session = uds == 0x0000000000011002ULL;  // 02 10 01
+    bool comm_disable = uds == 0x0000000001832803ULL;     // 03 28 83 01
+    bool tester_present = uds == 0x0000000000803E02ULL;   // 02 3E 80
+    if (!hyundai_park_probe || vehicle_moving || !(ext_session || default_session || comm_disable || tester_present)) {
       tx = false;
     }
   }

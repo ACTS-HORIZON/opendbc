@@ -310,9 +310,10 @@ class CarInterface(CarInterfaceBase):
     if stock_cp.carFingerprint == CAR.GENESIS_GV60_EV_1ST_GEN and stock_cp.flags & HyundaiFlags.CANFD and \
        not lka_steering and CAN.ECAN == 0:
       ret.safetyParam |= HyundaiSafetyFlagsSP.PRECOND
-      # horizonpilot test branch: parked-only angle interface probe (0xCB). Sent only on explicit command;
-      # panda allows an active request only at standstill, hands off, |angle| <= 15 deg.
-      ret.safetyParam |= HyundaiSafetyFlagsSP.ANGLE_PROBE
+      # horizonpilot test branch: parked-only parking-assist path probe (UDS to the parking ECU, then 0x165 / 0x16A).
+      # Sent only on explicit command; panda allows it only at standstill, a steering request only hands off with
+      # |angle| <= 15 deg, and never a gear or turn signal request.
+      ret.safetyParam |= HyundaiSafetyFlagsSP.PARK_PROBE
 
     return ret
 

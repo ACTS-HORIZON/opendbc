@@ -321,56 +321,102 @@ class TestHyundaiCanfdLFASteeringPrecond(TestHyundaiCanfdLFASteeringBase):
       self.assertFalse(self._tx(self._precond_msg(dat)))
 
 
-class TestHyundaiCanfdLFASteeringAngleProbe(TestHyundaiCanfdLFASteeringPrecond):
-  """GV60 test branch: parked-only EPS angle interface probe (0xCB, LFA_ALT)."""
+class TestHyundaiCanfdLFASteeringParkProbe(TestHyundaiCanfdLFASteeringPrecond):
+  """GV60 test branch: parked-only parking-assist path probe (UDS to the parking ECU, then SPAS1 / SPAS2)."""
 
-  TX_MSGS = TestHyundaiCanfdLFASteeringPrecond.TX_MSGS + [[0xCB, 0]]
-  SAFETY_PARAM_SP = HyundaiSafetyFlagsSP.PRECOND | HyundaiSafetyFlagsSP.ANGLE_PROBE
+  DIAG_ADDRS = list(range(0x780, 0x7C0))
+  TX_MSGS = TestHyundaiCanfdLFASteeringPrecond.TX_MSGS + [[0x165, 0], [0x16A, 0]] + \
+            [[a, b] for a in DIAG_ADDRS for b in (0, 1)]
+  SAFETY_PARAM_SP = HyundaiSafetyFlagsSP.PRECOND | HyundaiSafetyFlagsSP.PARK_PROBE
 
-  def _probe_msg(self, angle, sta=2, lvl2=1, bus=0):
-    values = {"ADAS_ActvACISta": sta, "ADAS_ActvACILvl2Sta": lvl2, "ADAS_StrAnglReqVal": angle,
-              "ADAS_ACIAnglTqRedcGainVal": 1.0}
-    return self.packer.make_can_msg_safety("LFA_ALT", bus, values)
+  UDS_OK = (b"\x02\x10\x03", b"\x02\x10\x01", b"\x03\x28\x83\x01", b"\x02\x3e\x80")
+
+  @staticmethod
+  def _spas1_dat(state, angle_deg, b3=0x4B):
+    dat = bytearray(24)
+    dat[3] = b3
+    dat[11] = (state & 7) << 2
+    dat[12:14] = int(round(angle_deg * 10)).to_bytes(2, "little", signed=True)
+    dat[14] = 0x02
+    return dat
+
+  def _spas1(self, state, angle_deg, bus=0):
+    return libsafety_py.make_CANPacket(0x165, bus, bytes(self._spas1_dat(state, angle_deg)))
+
+  def _spas2(self, b16=0, bus=0):
+    dat = bytearray(32)
+    dat[3:8] = b"\x1a\x41\x15\x04\x05"
+    dat[14], dat[15], dat[16], dat[20] = 0x02, 0x15, b16, 0x50
+    return libsafety_py.make_CANPacket(0x16A, bus, bytes(dat))
+
+  def _uds(self, addr, payload, bus=1):
+    return libsafety_py.make_CANPacket(addr, bus, payload.ljust(8, b"\x00"))
 
   def _set_driver_torque(self, torque):
     for _ in range(6):
       self._rx(self._torque_driver_msg(torque))
 
-  def test_probe_parked(self):
+  def test_spas1_parked(self):
     self._rx(self._speed_msg(0))
     self._set_driver_torque(0)
     for controls_allowed in (True, False):
       self.safety.set_controls_allowed(controls_allowed)
-      for angle in (-15.0, -5.0, 0.0, 5.0, 15.0):
-        for sta, lvl2 in ((2, 1), (1, 2), (2, 2), (1, 1)):
-          self.assertTrue(self._tx(self._probe_msg(angle, sta, lvl2)), (angle, sta, lvl2))
-      for angle in (-15.2, 15.2, 30.0, -100.0):
-        self.assertFalse(self._tx(self._probe_msg(angle)))
-        self.assertTrue(self._tx(self._probe_msg(angle, sta=1, lvl2=1)))  # inactive frames carry no request
+      for state in (3, 4, 5):
+        for angle in (-15.0, -5.0, 0.0, 5.0, 15.0):
+          self.assertTrue(self._tx(self._spas1(state, angle)), (state, angle))
+      for angle in (-15.1, 15.1, 30.0, -344.9):
+        for state in (4, 5, 6, 7):
+          self.assertFalse(self._tx(self._spas1(state, angle)), (state, angle))
+        self.assertTrue(self._tx(self._spas1(3, angle)))  # ready / idle frames carry no request
       for bus in (1, 2):
-        self.assertFalse(self._tx(self._probe_msg(0.0, bus=bus)))
+        self.assertFalse(self._tx(self._spas1(5, 0.0, bus=bus)))
 
-  def test_probe_blocked_when_moving(self):
+  def test_spas_blocked_when_moving(self):
     self._set_driver_torque(0)
     self._rx(self._speed_msg(100))
-    self.assertFalse(self._tx(self._probe_msg(5.0)))
-    self.assertFalse(self._tx(self._probe_msg(0.0, sta=1, lvl2=2)))
-    self.assertTrue(self._tx(self._probe_msg(5.0, sta=1, lvl2=1)))
+    for state in (3, 5):
+      self.assertFalse(self._tx(self._spas1(state, 0.0)))
+    self.assertFalse(self._tx(self._spas2()))
+    for payload in self.UDS_OK:
+      self.assertFalse(self._tx(self._uds(0x7B1, payload)))
 
-  def test_probe_blocked_hands_on(self):
+  def test_spas1_blocked_hands_on(self):
     self._rx(self._speed_msg(0))
     for torque in (151, -151, 500):
       self._set_driver_torque(torque)
-      self.assertFalse(self._tx(self._probe_msg(5.0)))
+      self.assertFalse(self._tx(self._spas1(5, 5.0)))
+      self.assertTrue(self._tx(self._spas1(3, 0.0)))
     self._set_driver_torque(100)
-    self.assertTrue(self._tx(self._probe_msg(5.0)))
+    self.assertTrue(self._tx(self._spas1(5, 5.0)))
 
-  def test_probe_blocked_without_flag(self):
+  def test_spas2_never_gear_or_blinker(self):
+    self._rx(self._speed_msg(0))
+    self.assertTrue(self._tx(self._spas2(0)))
+    for b16 in (0x01, 0x04, 0x08, 0x11, 0x60, 0x80, 0x84, 0x88, 0xFF):
+      self.assertFalse(self._tx(self._spas2(b16)), hex(b16))
+    self.assertFalse(self._tx(self._spas2(0, bus=1)))
+
+  def test_uds(self):
+    self._rx(self._speed_msg(0))
+    for addr in (0x780, 0x7B1, 0x7BF):
+      for bus in (0, 1):
+        for payload in self.UDS_OK:
+          self.assertTrue(self._tx(self._uds(addr, payload, bus)), (hex(addr), bus, payload))
+        for payload in (b"\x02\x10\x02", b"\x03\x28\x03\x01", b"\x03\x28\x80\x00", b"\x02\x11\x01",
+                        b"\x02\x3e\x00", b"\x03\x22\xf1\x00", b"\x02\x10\x03\x01"):
+          self.assertFalse(self._tx(self._uds(addr, payload, bus)), (hex(addr), bus, payload))
+      self.assertFalse(self._tx(self._uds(addr, b"\x02\x10\x03", bus=2)))
+    for addr in (0x77F, 0x7C0, 0x7C4, 0x7D1, 0x7D4, 0x7DF, 0x7E0):
+      self.assertFalse(self._tx(self._uds(addr, b"\x02\x10\x03")), hex(addr))
+
+  def test_blocked_without_flag(self):
     self.safety.set_current_safety_param_sp(HyundaiSafetyFlagsSP.PRECOND)
     self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
     self._rx(self._speed_msg(0))
-    for sta in (1, 2):
-      self.assertFalse(self._tx(self._probe_msg(0.0, sta=sta)))
+    self.assertFalse(self._tx(self._spas1(3, 0.0)))
+    self.assertFalse(self._tx(self._spas2()))
+    for payload in self.UDS_OK:
+      self.assertFalse(self._tx(self._uds(0x7B1, payload)))
 
 
 if __name__ == "__main__":
