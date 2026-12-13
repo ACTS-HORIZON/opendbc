@@ -232,8 +232,9 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
   // hands off the wheel and for a small absolute angle.
   // SPAS2 (0x16A): b16 bits 0-3 = gear request, bits 5-7 = turn signal request. Never a gear request (bits 0-4 = 0);
   // the turn signal bits may be set, as the real parking unit does in every logged activation (0x60 / 0x80).
-  // UDS (0x780-0x7BF): only extended session, default session, "disable rx/tx, no reply" and tester present,
-  // and only at a standstill. Driving away stops tester present, so the parking ECU comes back by itself.
+  // UDS (0x780-0x7BF): only extended session, default session, "disable rx/tx, no reply", tester present and
+  // ECU hard reset (11 01: the parking unit reboots and goes quiet for a moment), and only at a standstill.
+  // Driving away stops tester present, so the parking ECU comes back by itself.
   if (msg->addr == 0x165U) {
     const int PARK_PROBE_MAX_ANGLE = 150;          // 15.0 deg
     const int PARK_PROBE_MAX_DRIVER_TORQUE = 150;  // same scale as torque_driver
@@ -259,7 +260,8 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     bool default_session = uds == 0x0000000000011002ULL;  // 02 10 01
     bool comm_disable = uds == 0x0000000001832803ULL;     // 03 28 83 01
     bool tester_present = uds == 0x0000000000803E02ULL;   // 02 3E 80
-    if (!hyundai_park_probe || vehicle_moving || !(ext_session || default_session || comm_disable || tester_present)) {
+    bool ecu_reset = uds == 0x0000000000011102ULL;        // 02 11 01
+    if (!hyundai_park_probe || vehicle_moving || !(ext_session || default_session || comm_disable || tester_present || ecu_reset)) {
       tx = false;
     }
   }

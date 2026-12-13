@@ -329,7 +329,7 @@ class TestHyundaiCanfdLFASteeringParkProbe(TestHyundaiCanfdLFASteeringPrecond):
             [[a, b] for a in DIAG_ADDRS for b in (0, 1)]
   SAFETY_PARAM_SP = HyundaiSafetyFlagsSP.PRECOND | HyundaiSafetyFlagsSP.PARK_PROBE
 
-  UDS_OK = (b"\x02\x10\x03", b"\x02\x10\x01", b"\x03\x28\x83\x01", b"\x02\x3e\x80")
+  UDS_OK = (b"\x02\x10\x03", b"\x02\x10\x01", b"\x03\x28\x83\x01", b"\x02\x3e\x80", b"\x02\x11\x01")
 
   @staticmethod
   def _spas1_dat(state, angle_deg, b3=0x4B):
@@ -403,8 +403,8 @@ class TestHyundaiCanfdLFASteeringParkProbe(TestHyundaiCanfdLFASteeringPrecond):
       for bus in (0, 1):
         for payload in self.UDS_OK:
           self.assertTrue(self._tx(self._uds(addr, payload, bus)), (hex(addr), bus, payload))
-        for payload in (b"\x02\x10\x02", b"\x03\x28\x03\x01", b"\x03\x28\x80\x00", b"\x02\x11\x01",
-                        b"\x02\x3e\x00", b"\x03\x22\xf1\x00", b"\x02\x10\x03\x01"):
+        for payload in (b"\x02\x10\x02", b"\x03\x28\x03\x01", b"\x03\x28\x80\x00", b"\x02\x11\x02",
+                        b"\x02\x11\x03", b"\x03\x11\x01\x00", b"\x02\x3e\x00", b"\x03\x22\xf1\x00", b"\x02\x10\x03\x01"):
           self.assertFalse(self._tx(self._uds(addr, payload, bus)), (hex(addr), bus, payload))
       self.assertFalse(self._tx(self._uds(addr, b"\x02\x10\x03", bus=2)))
     for addr in (0x77F, 0x7C0, 0x7C4, 0x7D1, 0x7D4, 0x7DF, 0x7E0):
