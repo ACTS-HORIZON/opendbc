@@ -389,10 +389,11 @@ class TestHyundaiCanfdLFASteeringParkProbe(TestHyundaiCanfdLFASteeringPrecond):
     self._set_driver_torque(100)
     self.assertTrue(self._tx(self._spas1(5, 5.0)))
 
-  def test_spas2_never_gear_or_blinker(self):
+  def test_spas2_never_gear(self):
     self._rx(self._speed_msg(0))
-    self.assertTrue(self._tx(self._spas2(0)))
-    for b16 in (0x01, 0x04, 0x08, 0x11, 0x60, 0x80, 0x84, 0x88, 0xFF):
+    for b16 in (0x00, 0x20, 0x60, 0x80, 0xE0):  # turn signal request only, as the real parking unit sends
+      self.assertTrue(self._tx(self._spas2(b16)), hex(b16))
+    for b16 in (0x01, 0x04, 0x08, 0x0F, 0x10, 0x11, 0x84, 0x88, 0xFF):  # any gear request (or the unused bit 4)
       self.assertFalse(self._tx(self._spas2(b16)), hex(b16))
     self.assertFalse(self._tx(self._spas2(0, bus=1)))
 

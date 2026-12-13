@@ -230,7 +230,8 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
   // SPAS1 (0x165): b11 bits 2-4 = parking steering state (3 ready, 4 handshake, 5 active), b12-13 = angle, 0.1 deg,
   // signed. A frame in state 4 or above (a steering request) is only allowed at a standstill, with the driver's
   // hands off the wheel and for a small absolute angle.
-  // SPAS2 (0x16A): b16 bits 0-3 = gear request, bits 5-7 = turn signal request. Always "no request" (b16 = 0).
+  // SPAS2 (0x16A): b16 bits 0-3 = gear request, bits 5-7 = turn signal request. Never a gear request (bits 0-4 = 0);
+  // the turn signal bits may be set, as the real parking unit does in every logged activation (0x60 / 0x80).
   // UDS (0x780-0x7BF): only extended session, default session, "disable rx/tx, no reply" and tester present,
   // and only at a standstill. Driving away stops tester present, so the parking ECU comes back by itself.
   if (msg->addr == 0x165U) {
@@ -247,7 +248,7 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
   }
 
   if (msg->addr == 0x16AU) {
-    if (!hyundai_park_probe || vehicle_moving || (msg->data[16] != 0U)) {
+    if (!hyundai_park_probe || vehicle_moving || ((msg->data[16] & 0x1FU) != 0U)) {
       tx = false;
     }
   }
