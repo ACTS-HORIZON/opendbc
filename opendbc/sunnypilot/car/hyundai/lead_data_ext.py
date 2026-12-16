@@ -5,16 +5,41 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 from abc import ABC, abstractmethod
-from opendbc.car import structs
+
+import numpy as np
+
+from opendbc.car import DT_CTRL, structs
+from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.hyundai.values import HyundaiFlags
+
+# openpilot's follow distance, mirrored from selfdrive/controls/lib/longitudinal_mpc_lib/long_mpc.py
+# (get_T_FOLLOW, desired_follow_distance). hudControl.leadDistanceBars = personality + 1.
+T_FOLLOW_BY_BARS = {1: 1.25, 2: 1.45, 3: 1.75}
+STOP_DISTANCE = 6.0
+COMFORT_BRAKE = 2.5
+
+# SCC_CONTROL NEW_SIGNAL_15 is the target gap the cluster draws as the bar behind the lead car (route 00000254).
+# Stock sends its max, 204.6 m, while SCC is off.
+TARGET_GAP_NONE = 204.6
+TARGET_GAP_RC = 0.5  # s. Raw jitter on route 254 was 0.56 m RMS; 0.5 s takes it to 0.08 m
+# Stock draws the lead car white (SCC_ObjSta 2) once the gap is within about 10 m of its target, grey (1) beyond.
+FOLLOW_MARGIN_ON = 10.0
+FOLLOW_MARGIN_OFF = 12.0
+
+
+def desired_follow_distance(v_ego: float, v_lead: float, t_follow: float) -> float:
+  return (v_ego ** 2 - v_lead ** 2) / (2 * COMFORT_BRAKE) + t_follow * v_ego + STOP_DISTANCE
 
 
 class LeadData(ABC):
-  def __init__(self, object_gap: int, lead_distance: float, lead_rel_speed: float, lead_visible: bool):
+  def __init__(self, object_gap: int, lead_distance: float, lead_rel_speed: float, lead_visible: bool,
+               target_gap: float = TARGET_GAP_NONE, lead_following: bool = False):
     self.object_gap = object_gap
     self.lead_distance = lead_distance
     self.lead_rel_speed = lead_rel_speed
     self.lead_visible = lead_visible
+    self.target_gap = target_gap
+    self.lead_following = lead_following
 
   @property
   @abstractmethod
@@ -76,6 +101,10 @@ class LeadDataCarController:
     self.lead_distance = 0
     self.lead_rel_speed = 0
 
+    self.target_gap = TARGET_GAP_NONE
+    self.lead_following = False
+    self._target_gap_filter = FirstOrderFilter(TARGET_GAP_NONE, TARGET_GAP_RC, DT_CTRL, initialized=False)
+
   def _update_object_gap(self, lead_distance: float | None):
     new_gap = 5  # Default gap value if no lead distance is provided
     if lead_distance is None or lead_distance == 0:
@@ -109,9 +138,27 @@ class LeadDataCarController:
     self._update_lead_visible_hysteresis(self.lead_one.status)
     self._update_object_gap(self.lead_distance)
 
+  def update_target_gap(self, v_ego: float, lead_distance_bars: int, enabled: bool) -> None:
+    """openpilot's target following distance (the same number its MPC holds to), smoothed for the cluster bar,
+    and whether the lead is close enough to that target to count as followed."""
+    if not enabled:
+      self.target_gap = TARGET_GAP_NONE
+      self.lead_following = False
+      self._target_gap_filter.initialized = False
+      return
+
+    t_follow = T_FOLLOW_BY_BARS.get(lead_distance_bars, T_FOLLOW_BY_BARS[2])
+    v_lead = max(v_ego + self.lead_rel_speed, 0.) if self.lead_visible else v_ego
+    raw_gap = float(np.clip(desired_follow_distance(v_ego, v_lead, t_follow), 0., TARGET_GAP_NONE))
+    self.target_gap = float(self._target_gap_filter.update(raw_gap))  # seeds itself on the first sample
+
+    margin = FOLLOW_MARGIN_OFF if self.lead_following else FOLLOW_MARGIN_ON
+    self.lead_following = self.lead_visible and self.lead_distance < self.target_gap + margin
+
   @property
   def lead_data(self) -> CanLeadData | CanFdLeadData:
     if self.CP.flags & HyundaiFlags.CANFD:
-      return CanFdLeadData(self.object_gap, self.lead_distance, self.lead_rel_speed, self.lead_visible)
+      return CanFdLeadData(self.object_gap, self.lead_distance, self.lead_rel_speed, self.lead_visible,
+                           self.target_gap, self.lead_following)
 
     return CanLeadData(self.object_gap, self.lead_distance, self.lead_rel_speed, self.lead_visible)

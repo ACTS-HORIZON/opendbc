@@ -214,7 +214,10 @@ def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_ov
     "ACC_ObjDist": int(lead_data.lead_distance),
     "ACC_ObjRelSpd": lead_data.lead_rel_speed,
     "ObjValid": int(not lead_data.lead_visible),
-    "SCC_ObjSta": 0 if not (enabled and lead_data.lead_visible) else (1 if gas_override else 2),
+    # lead car icon: 1 grey (seen), 2 white (being followed), like stock
+    "SCC_ObjSta": 0 if not (enabled and lead_data.lead_visible) else (2 if lead_data.lead_following and not gas_override else 1),
+    # cluster gap bar: openpilot's target following distance (m); 204.6 when not engaged, like stock with SCC off
+    "NEW_SIGNAL_15": lead_data.target_gap if enabled else 204.6,
     "SET_ME_2": 0x4,
     "SET_ME_3": 0x3,
     "SET_ME_TMP_64": 0x64,

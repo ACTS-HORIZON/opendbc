@@ -1,7 +1,8 @@
 import unittest
 from enum import IntFlag
 
-from opendbc.sunnypilot.car.hyundai.lead_data_ext import LeadDataCarController, CanLeadData, CanFdLeadData
+from opendbc.sunnypilot.car.hyundai.lead_data_ext import LeadDataCarController, CanLeadData, CanFdLeadData, T_FOLLOW_BY_BARS, \
+  STOP_DISTANCE, TARGET_GAP_NONE, TARGET_GAP_RC, FOLLOW_MARGIN_ON, FOLLOW_MARGIN_OFF, desired_follow_distance
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
 
@@ -76,3 +77,73 @@ class TestLeadDataCarController(unittest.TestCase):
     ld = ctrl.lead_data
     self.assertIsInstance(ld, CanFdLeadData)
     self.assertEqual(ld.object_rel_gap, 1)
+
+  def test_target_gap_steady_state_matches_mpc(self):
+    # lead at our speed: openpilot holds t_follow * v + 6 m, per personality
+    for bars, t_follow in T_FOLLOW_BY_BARS.items():
+      ctrl = LeadDataCarController(make_carparams(HyundaiFlags.CANFD))
+      ctrl.lead_visible = True
+      ctrl.lead_rel_speed = 0.
+      ctrl.update_target_gap(25., bars, True)
+      self.assertAlmostEqual(ctrl.target_gap, t_follow * 25. + STOP_DISTANCE, places=3)
+
+  def test_target_gap_grows_while_closing(self):
+    ctrl = LeadDataCarController(make_carparams(HyundaiFlags.CANFD))
+    ctrl.lead_visible = True
+    ctrl.lead_rel_speed = -2.
+    ctrl.update_target_gap(30., 2, True)
+    self.assertAlmostEqual(ctrl.target_gap, desired_follow_distance(30., 28., 1.45), places=3)
+    self.assertGreater(ctrl.target_gap, 1.45 * 30. + STOP_DISTANCE)
+
+  def test_target_gap_is_smoothed(self):
+    ctrl = LeadDataCarController(make_carparams(HyundaiFlags.CANFD))
+    ctrl.lead_visible = True
+    ctrl.update_target_gap(25., 2, True)
+    start = ctrl.target_gap
+    ctrl.update_target_gap(25., 3, True)  # personality change steps the raw target by 7.5 m
+    self.assertLess(ctrl.target_gap - start, 1.)
+    for _ in range(int(5 * TARGET_GAP_RC / 0.01)):
+      ctrl.update_target_gap(25., 3, True)
+    self.assertAlmostEqual(ctrl.target_gap, 1.75 * 25. + STOP_DISTANCE, delta=0.1)  # 5 time constants
+
+  def test_target_gap_disengaged(self):
+    ctrl = LeadDataCarController(make_carparams(HyundaiFlags.CANFD))
+    ctrl.lead_visible = True
+    ctrl.lead_distance = 30.
+    ctrl.update_target_gap(25., 2, True)
+    ctrl.update_target_gap(25., 2, False)
+    self.assertEqual(ctrl.target_gap, TARGET_GAP_NONE)
+    self.assertFalse(ctrl.lead_following)
+    # re-engaging starts from the current target, not from 204.6
+    ctrl.update_target_gap(25., 2, True)
+    self.assertAlmostEqual(ctrl.target_gap, 1.45 * 25. + STOP_DISTANCE, places=3)
+
+  def test_lead_following_hysteresis(self):
+    ctrl = LeadDataCarController(make_carparams(HyundaiFlags.CANFD))
+    ctrl.lead_visible = True
+    target = 1.45 * 25. + STOP_DISTANCE
+    ctrl.lead_distance = target + FOLLOW_MARGIN_ON + 1.
+    ctrl.update_target_gap(25., 2, True)
+    self.assertFalse(ctrl.lead_following)
+    ctrl.lead_distance = target + FOLLOW_MARGIN_ON - 1.
+    ctrl.update_target_gap(25., 2, True)
+    self.assertTrue(ctrl.lead_following)
+    ctrl.lead_distance = target + FOLLOW_MARGIN_ON + 1.  # inside the off margin: stays white
+    ctrl.update_target_gap(25., 2, True)
+    self.assertTrue(ctrl.lead_following)
+    ctrl.lead_distance = target + FOLLOW_MARGIN_OFF + 1.
+    ctrl.update_target_gap(25., 2, True)
+    self.assertFalse(ctrl.lead_following)
+    ctrl.lead_visible = False
+    ctrl.lead_distance = target
+    ctrl.update_target_gap(25., 2, True)
+    self.assertFalse(ctrl.lead_following)
+
+  def test_lead_data_canfd_carries_target_gap(self):
+    ctrl = LeadDataCarController(make_carparams(HyundaiFlags.CANFD))
+    ctrl.lead_visible = True
+    ctrl.lead_distance = 40.
+    ctrl.update_target_gap(25., 2, True)
+    ld = ctrl.lead_data
+    self.assertAlmostEqual(ld.target_gap, ctrl.target_gap)
+    self.assertTrue(ld.lead_following)
