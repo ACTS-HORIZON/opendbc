@@ -14,7 +14,8 @@ class HyundaiSafetyFlagsSP:
   LONG_MAIN_CRUISE_TOGGLEABLE = 2
   HAS_LDA_BUTTON = 4
   NON_SCC = 8
-  PRECOND = 16  # horizonpilot: allow battery preconditioning request (0xC7)
+  CCNC = 16
+  PRECOND = 32  # horizonpilot: allow battery preconditioning request (0xC7)
   PARK_PROBE = 64  # horizonpilot TEST: allow the parked-only parking-assist path probe (UDS + 0x165 / 0x16A)
 
 
@@ -33,3 +34,4 @@ class HyundaiFlagsSP(IntFlag):
   NON_SCC_NO_FCA = 2 ** 8  # not all have FCA
   SPEED_LIMIT_AVAILABLE = 2 ** 9  # platforms with speed limit data available
   HAS_LKAS12 = 2 ** 10
+  CCNC = 2 ** 11
